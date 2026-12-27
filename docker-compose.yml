@@ -1,0 +1,10 @@
+services:
+  file-merger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: file-merger
+    ports:
+      # Bind trên 127.0.0.1:7003 để Nginx trên máy chủ reverse proxy vào
+      - "127.0.0.1:7003:80"
+    restart: unless-stopped
