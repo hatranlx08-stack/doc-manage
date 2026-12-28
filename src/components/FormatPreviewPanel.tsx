@@ -231,12 +231,17 @@ export function WordPreviewPanel({
 /* ================= Excel Preview ================= */
 interface ExcelPreviewProps {
   result: ExcelMergeResult;
+  isMerging?: boolean;
   onDownload: () => void;
 }
 
-export function ExcelPreviewPanel({ result, onDownload }: ExcelPreviewProps) {
+export function ExcelPreviewPanel({
+  result,
+  isMerging = false,
+  onDownload,
+}: ExcelPreviewProps) {
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
-  const canExport = result.mergedCount > 0 && result.bytes !== null;
+  const canExport = result.mergedCount > 0 && result.bytes !== null && !isMerging;
 
   useEffect(() => {
     if (activeSheetIdx >= result.previewSheets.length) {
@@ -279,7 +284,9 @@ export function ExcelPreviewPanel({ result, onDownload }: ExcelPreviewProps) {
 
       {result.warnings.length > 0 && <WarningList warnings={result.warnings} />}
 
-      {!canExport ? (
+      {isMerging ? (
+        <LoadingPreview message="Đang gộp tệp Excel và giữ nguyên định dạng..." />
+      ) : !canExport ? (
         <EmptyPreview
           icon={<FileSpreadsheet size={20} />}
           message="Thêm ít nhất một tệp Excel (.xlsx, .xls) hợp lệ để xem trước bảng và tải xuống."

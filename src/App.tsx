@@ -23,6 +23,7 @@ import { FORMAT_DEFINITIONS } from './types/merger';
 import type {
   ExcelFileItem,
   ExcelMergeOptions,
+  ExcelMergeResult,
   FileFormat,
   HtmlFileItem,
   HtmlMergeOptions,
@@ -99,6 +100,17 @@ const EMPTY_WORD_RESULT: WordMergeResult = {
   totalTables: 0,
   byteSize: 0,
   previewSections: [],
+  warnings: [],
+};
+
+const EMPTY_EXCEL_RESULT: ExcelMergeResult = {
+  bytes: null,
+  mergedCount: 0,
+  skippedCount: 0,
+  sheetCount: 0,
+  totalRows: 0,
+  byteSize: 0,
+  previewSheets: [],
   warnings: [],
 };
 
@@ -185,9 +197,12 @@ export default function App() {
   const [excelOptions, setExcelOptions] = useState<ExcelMergeOptions>(INITIAL_EXCEL_OPTIONS);
   const [pdfOptions, setPdfOptions] = useState<PdfMergeOptions>(INITIAL_PDF_OPTIONS);
 
-  // Async merge results for Word & PDF
+  // Async merge results for Word, Excel & PDF
   const [wordResult, setWordResult] = useState<WordMergeResult>(EMPTY_WORD_RESULT);
   const [isMergingWord, setIsMergingWord] = useState(false);
+
+  const [excelResult, setExcelResult] = useState<ExcelMergeResult>(EMPTY_EXCEL_RESULT);
+  const [isMergingExcel, setIsMergingExcel] = useState(false);
 
   const [basePdfResult, setBasePdfResult] = useState<PdfMergeResult>(EMPTY_PDF_RESULT);
   const [pdfEdits, setPdfEdits] = useState<PdfEditMap>({});
@@ -223,11 +238,40 @@ export default function App() {
     [htmlFiles, htmlOptions]
   );
 
-  // Excel merge (sync)
-  const excelResult = useMemo(
-    () => mergeExcelFiles(excelFiles, excelOptions),
-    [excelFiles, excelOptions]
-  );
+  // Excel merge (async — preserves cell styles, merges, widths & heights via ExcelJS)
+  useEffect(() => {
+    let cancelled = false;
+    const hasSelected = excelFiles.some((f) => f.selected);
+    if (!hasSelected) {
+      setExcelResult(EMPTY_EXCEL_RESULT);
+      setIsMergingExcel(false);
+      return;
+    }
+
+    setIsMergingExcel(true);
+    mergeExcelFiles(excelFiles, excelOptions)
+      .then((res) => {
+        if (!cancelled) {
+          setExcelResult(res);
+          setIsMergingExcel(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setExcelResult({
+            ...EMPTY_EXCEL_RESULT,
+            warnings: [
+              err instanceof Error ? err.message : 'Lỗi không xác định khi gộp tệp Excel.',
+            ],
+          });
+          setIsMergingExcel(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [excelFiles, excelOptions]);
 
   // Word merge (async)
   useEffect(() => {
@@ -983,6 +1027,7 @@ export default function App() {
                   />
                   <ExcelPreviewPanel
                     result={excelResult}
+                    isMerging={isMergingExcel}
                     onDownload={handleDownloadActive}
                   />
                 </>

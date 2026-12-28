@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { inspectHtmlFile, mergeHtmlFiles } from './htmlMerger';
 import { inspectPdfFile, mergePdfFiles } from './pdfMerger';
@@ -14,15 +14,6 @@ async function createSamplePdf(pageCount: number): Promise<ArrayBuffer> {
   }
   const bytes = await doc.save();
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-}
-
-function createSampleExcel(sheets: Record<string, unknown[][]>): ArrayBuffer {
-  const wb = XLSX.utils.book_new();
-  for (const [name, rows] of Object.entries(sheets)) {
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    XLSX.utils.book_append_sheet(wb, ws, name);
-  }
-  return XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
 }
 
 async function createSampleDocx(paragraphs: string[]): Promise<ArrayBuffer> {
@@ -114,19 +105,37 @@ describe('multi-format mergers', () => {
     expect(reparsed.getPageCount()).toBe(5);
   });
 
-  it('merges Excel files in keep-sheets and append-rows modes', () => {
-    const buf1 = createSampleExcel({
-      Data: [
-        ['Tên', 'Giá'],
-        ['SP A', 100],
-      ],
-    });
-    const buf2 = createSampleExcel({
-      Data: [
-        ['Tên', 'Giá'],
-        ['SP B', 200],
-      ],
-    });
+  it('merges Excel files in keep-sheets and append-rows modes while preserving formatting', async () => {
+    const createStyledExcel = async (
+      sheetName: string,
+      rowValue: [string, number]
+    ): Promise<ArrayBuffer> => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet(sheetName);
+      ws.getColumn(1).width = 25;
+      ws.getColumn(2).width = 18;
+
+      const headerRow = ws.addRow(['Tên', 'Giá']);
+      headerRow.height = 28;
+      headerRow.getCell(1).font = { name: 'Arial', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.getCell(1).fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF0F766E' },
+      };
+
+      const dataRow = ws.addRow(rowValue);
+      dataRow.getCell(2).numFmt = '#,##0';
+      dataRow.getCell(2).border = {
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+
+      const buf = await wb.xlsx.writeBuffer();
+      return buf as ArrayBuffer;
+    };
+
+    const buf1 = await createStyledExcel('Data', ['SP A', 100]);
+    const buf2 = await createStyledExcel('Data', ['SP B', 200]);
 
     const e1 = inspectExcelFile('1', 'f1.xlsx', buf1.byteLength, buf1);
     const e2 = inspectExcelFile('2', 'f2.xlsx', buf2.byteLength, buf2);
@@ -134,7 +143,7 @@ describe('multi-format mergers', () => {
     expect(e1.isValid).toBe(true);
     expect(e1.sheetNames).toEqual(['Data']);
 
-    const keepRes = mergeExcelFiles([e1, e2], {
+    const keepRes = await mergeExcelFiles([e1, e2], {
       mode: 'keep-sheets',
       prefixSheetWithFileName: false,
       combinedSheetName: 'Merged',
@@ -143,8 +152,19 @@ describe('multi-format mergers', () => {
     });
     expect(keepRes.sheetCount).toBe(2);
     expect(keepRes.previewSheets.map((s) => s.name)).toEqual(['Data', 'Data (2)']);
+    expect(keepRes.bytes).not.toBeNull();
 
-    const appendRes = mergeExcelFiles([e1, e2], {
+    // Verify original formatting is preserved in output .xlsx
+    const outKeepWb = new ExcelJS.Workbook();
+    await outKeepWb.xlsx.load(keepRes.bytes!.buffer as ArrayBuffer);
+    const outSheet1 = outKeepWb.getWorksheet('Data')!;
+    expect(outSheet1.getColumn(1).width).toBe(25);
+    expect(outSheet1.getRow(1).height).toBe(28);
+    expect(outSheet1.getCell('A1').font?.bold).toBe(true);
+    expect((outSheet1.getCell('A1').fill as ExcelJS.FillPattern)?.fgColor?.argb).toBe('FF0F766E');
+    expect(outSheet1.getCell('B2').numFmt).toBe('#,##0');
+
+    const appendRes = await mergeExcelFiles([e1, e2], {
       mode: 'append-rows',
       prefixSheetWithFileName: false,
       combinedSheetName: 'TongHop',
@@ -155,6 +175,12 @@ describe('multi-format mergers', () => {
     expect(appendRes.totalRows).toBe(3);
     expect(appendRes.previewSheets[0].rows[0]).toEqual(['Tệp nguồn', 'Tên', 'Giá']);
     expect(appendRes.previewSheets[0].rows[2]).toEqual(['f2.xlsx', 'SP B', '200']);
+
+    const outAppendWb = new ExcelJS.Workbook();
+    await outAppendWb.xlsx.load(appendRes.bytes!.buffer as ArrayBuffer);
+    const mergedSheet = outAppendWb.getWorksheet('TongHop')!;
+    expect(mergedSheet.getCell('B1').font?.bold).toBe(true);
+    expect(mergedSheet.getCell('C3').numFmt).toBe('#,##0');
   });
 
   it('merges Word (.docx) files into a single valid .docx', async () => {
