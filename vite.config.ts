@@ -9,9 +9,9 @@ export default defineConfig({
     basicSsl(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'File Merger — Gộp tệp & Scan tài liệu',
+        id: '/',
+        name: 'File Merger - Gộp tệp và Scan tài liệu',
         short_name: 'File Merger',
         description:
           'Gộp tệp PDF, Word, Excel, XML, HTML và Scan tài liệu trực tiếp trên trình duyệt, hỗ trợ hoạt động ngoại tuyến.',
@@ -24,24 +24,27 @@ export default defineConfig({
         scope: '/',
         icons: [
           {
-            src: 'pwa-192x192.png',
+            src: '/pwa-192x192.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: 'pwa-512x512.png',
+            src: '/pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: 'pwa-maskable-512x512.png',
+            src: '/pwa-maskable-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',
           },
         ],
+      },
+      devOptions: {
+        enabled: true,
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
