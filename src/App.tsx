@@ -48,6 +48,8 @@ import { inspectHtmlFile, mergeHtmlFiles } from './utils/htmlMerger';
 import { inspectWordFile, mergeWordFiles } from './utils/wordMerger';
 import { inspectExcelFile, mergeExcelFiles } from './utils/excelMerger';
 import { inspectPdfFile, mergePdfFiles } from './utils/pdfMerger';
+import { applyPdfEdits } from './utils/pdfEditor';
+import type { PdfCropRect, PdfEditMap, PdfPageAnnotation } from './types/pdfEdit';
 import { buildPdfFromScans } from './utils/documentScanner';
 import type {
   ScanPageSize,
@@ -187,6 +189,9 @@ export default function App() {
   const [wordResult, setWordResult] = useState<WordMergeResult>(EMPTY_WORD_RESULT);
   const [isMergingWord, setIsMergingWord] = useState(false);
 
+  const [basePdfResult, setBasePdfResult] = useState<PdfMergeResult>(EMPTY_PDF_RESULT);
+  const [pdfEdits, setPdfEdits] = useState<PdfEditMap>({});
+  const [keptPdfPageIndices, setKeptPdfPageIndices] = useState<number[]>([]);
   const [pdfResult, setPdfResult] = useState<PdfMergeResult>(EMPTY_PDF_RESULT);
   const [isMergingPdf, setIsMergingPdf] = useState(false);
 
@@ -259,12 +264,15 @@ export default function App() {
     };
   }, [wordFiles, wordOptions]);
 
-  // PDF merge (async)
+  // PDF merge (async) — base merged PDF
   useEffect(() => {
     let cancelled = false;
     const hasSelected = pdfFiles.some((f) => f.selected);
+    setPdfEdits({});
     if (!hasSelected) {
+      setBasePdfResult(EMPTY_PDF_RESULT);
       setPdfResult(EMPTY_PDF_RESULT);
+      setKeptPdfPageIndices([]);
       setIsMergingPdf(false);
       return;
     }
@@ -273,16 +281,60 @@ export default function App() {
     mergePdfFiles(pdfFiles, pdfOptions)
       .then((res) => {
         if (!cancelled) {
-          setPdfResult(res);
+          setBasePdfResult(res);
+          setIsMergingPdf(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const fallback: PdfMergeResult = {
+            ...EMPTY_PDF_RESULT,
+            warnings: [
+              err instanceof Error ? err.message : 'Lỗi không xác định khi gộp tệp PDF.',
+            ],
+          };
+          setBasePdfResult(fallback);
+          setPdfResult(fallback);
+          setKeptPdfPageIndices([]);
+          setIsMergingPdf(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfFiles, pdfOptions]);
+
+  // Apply PDF page deletions, crops, rotations, and content edits
+  useEffect(() => {
+    let cancelled = false;
+    if (!basePdfResult.bytes) {
+      setPdfResult(basePdfResult);
+      setKeptPdfPageIndices([]);
+      return;
+    }
+
+    setIsMergingPdf(true);
+    applyPdfEdits(basePdfResult.bytes, pdfEdits)
+      .then((edited) => {
+        if (!cancelled) {
+          setPdfResult({
+            ...basePdfResult,
+            bytes: edited.bytes,
+            totalPages: edited.totalPages,
+            byteSize: edited.byteSize,
+          });
+          setKeptPdfPageIndices(edited.keptBasePageIndices);
           setIsMergingPdf(false);
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setPdfResult({
-            ...EMPTY_PDF_RESULT,
+            ...basePdfResult,
             warnings: [
-              err instanceof Error ? err.message : 'Lỗi không xác định khi gộp tệp PDF.',
+              ...basePdfResult.warnings,
+              err instanceof Error ? err.message : 'Lỗi khi áp dụng chỉnh sửa PDF.',
             ],
           });
           setIsMergingPdf(false);
@@ -292,7 +344,68 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [pdfFiles, pdfOptions]);
+  }, [basePdfResult, pdfEdits]);
+
+  const handleDeletePdfPage = (basePageIndex: number) => {
+    if (keptPdfPageIndices.length <= 1) return;
+    setPdfEdits((prev) => ({
+      ...prev,
+      [basePageIndex]: {
+        annotations: prev[basePageIndex]?.annotations ?? [],
+        crop: prev[basePageIndex]?.crop ?? null,
+        rotation: prev[basePageIndex]?.rotation ?? 0,
+        deleted: true,
+      },
+    }));
+  };
+
+  const handleRotatePdfPage = (basePageIndex: number) => {
+    setPdfEdits((prev) => {
+      const current = prev[basePageIndex];
+      const nextRotation = ((current?.rotation ?? 0) + 90) % 360;
+      return {
+        ...prev,
+        [basePageIndex]: {
+          annotations: current?.annotations ?? [],
+          crop: current?.crop ?? null,
+          deleted: current?.deleted ?? false,
+          rotation: nextRotation,
+        },
+      };
+    });
+  };
+
+  const handleSavePdfPageEdit = (
+    basePageIndex: number,
+    patch: { crop: PdfCropRect | null; annotations: PdfPageAnnotation[] }
+  ) => {
+    setPdfEdits((prev) => {
+      const current = prev[basePageIndex];
+      return {
+        ...prev,
+        [basePageIndex]: {
+          deleted: current?.deleted ?? false,
+          rotation: current?.rotation ?? 0,
+          crop: patch.crop,
+          annotations: patch.annotations,
+        },
+      };
+    });
+  };
+
+  const handleRestoreDeletedPdfPages = () => {
+    setPdfEdits((prev) => {
+      const next: PdfEditMap = {};
+      for (const [key, val] of Object.entries(prev)) {
+        next[Number(key)] = { ...val, deleted: false };
+      }
+      return next;
+    });
+  };
+
+  const handleResetAllPdfEdits = () => {
+    setPdfEdits({});
+  };
 
   // Scan-to-PDF build (async)
   useEffect(() => {
@@ -888,8 +1001,16 @@ export default function App() {
                     }
                   />
                   <PdfPreviewPanel
+                    baseBytes={basePdfResult.bytes}
                     result={pdfResult}
+                    keptBasePageIndices={keptPdfPageIndices}
+                    edits={pdfEdits}
                     isMerging={isMergingPdf}
+                    onDeletePage={handleDeletePdfPage}
+                    onRotatePage={handleRotatePdfPage}
+                    onSavePageEdit={handleSavePdfPageEdit}
+                    onRestoreDeletedPages={handleRestoreDeletedPdfPages}
+                    onResetAllEdits={handleResetAllPdfEdits}
                     onDownload={handleDownloadActive}
                   />
                 </>

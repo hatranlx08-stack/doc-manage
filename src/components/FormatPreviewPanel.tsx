@@ -4,13 +4,19 @@ import {
   Check,
   Code2,
   Copy,
+  Crop,
   Download,
   ExternalLink,
   Eye,
   FileSpreadsheet,
   FileText,
   FileType,
+  LayoutGrid,
   Loader2,
+  Pencil,
+  RotateCcw,
+  RotateCw,
+  Trash2,
 } from 'lucide-react';
 import type {
   ExcelMergeResult,
@@ -18,7 +24,17 @@ import type {
   PdfMergeResult,
   WordMergeResult,
 } from '../types/merger';
+import type {
+  PdfCropRect,
+  PdfEditMap,
+  PdfPageAnnotation,
+} from '../types/pdfEdit';
+import { hasAnyPdfEdits, isFullCrop } from '../utils/pdfEditor';
+import { renderPdfThumbnails } from '../utils/pdfRenderer';
+import type { PdfPageRenderOutput } from '../utils/pdfRenderer';
 import { formatBytes } from '../utils/xmlMerger';
+import { PdfPageEditorModal } from './PdfPageEditorModal';
+import type { PdfEditorMode } from './PdfPageEditorModal';
 
 /* ================= HTML Preview ================= */
 interface HtmlPreviewProps {
@@ -322,18 +338,49 @@ export function ExcelPreviewPanel({ result, onDownload }: ExcelPreviewProps) {
 
 /* ================= PDF Preview ================= */
 interface PdfPreviewProps {
+  baseBytes: Uint8Array | null;
   result: PdfMergeResult;
+  keptBasePageIndices: number[];
+  edits: PdfEditMap;
   isMerging: boolean;
+  onDeletePage: (basePageIndex: number) => void;
+  onRotatePage: (basePageIndex: number) => void;
+  onSavePageEdit: (
+    basePageIndex: number,
+    patch: { crop: PdfCropRect | null; annotations: PdfPageAnnotation[] }
+  ) => void;
+  onRestoreDeletedPages: () => void;
+  onResetAllEdits: () => void;
   onDownload: () => void;
 }
 
 export function PdfPreviewPanel({
+  baseBytes,
   result,
+  keptBasePageIndices,
+  edits,
   isMerging,
+  onDeletePage,
+  onRotatePage,
+  onSavePageEdit,
+  onRestoreDeletedPages,
+  onResetAllEdits,
   onDownload,
 }: PdfPreviewProps) {
+  const [viewMode, setViewMode] = useState<'pages' | 'viewer'>('pages');
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [thumbnails, setThumbnails] = useState<PdfPageRenderOutput[]>([]);
+  const [isRenderingThumbs, setIsRenderingThumbs] = useState(false);
+  const [thumbError, setThumbError] = useState<string | null>(null);
+  const [editingTarget, setEditingTarget] = useState<{
+    basePageIndex: number;
+    displayPageNumber: number;
+    mode: PdfEditorMode;
+  } | null>(null);
+
   const canExport = result.mergedCount > 0 && result.bytes !== null && !isMerging;
+  const deletedCount = Object.values(edits).filter((e) => e.deleted).length;
+  const hasEdits = hasAnyPdfEdits(edits);
 
   useEffect(() => {
     if (!result.bytes) {
@@ -349,6 +396,36 @@ export function PdfPreviewPanel({
       URL.revokeObjectURL(url);
     };
   }, [result.bytes]);
+
+  useEffect(() => {
+    if (!result.bytes || viewMode !== 'pages') {
+      if (!result.bytes) setThumbnails([]);
+      return;
+    }
+    const signal = { cancelled: false };
+    setIsRenderingThumbs(true);
+    setThumbError(null);
+
+    renderPdfThumbnails(result.bytes, 320, signal)
+      .then((rendered) => {
+        if (!signal.cancelled) {
+          setThumbnails(rendered);
+          setIsRenderingThumbs(false);
+        }
+      })
+      .catch((err) => {
+        if (!signal.cancelled) {
+          setThumbError(
+            err instanceof Error ? err.message : 'Không thể hiển thị danh sách trang PDF.'
+          );
+          setIsRenderingThumbs(false);
+        }
+      });
+
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [result.bytes, viewMode]);
 
   return (
     <section className="panel" aria-label="Xem trước kết quả PDF">
@@ -368,6 +445,30 @@ export function PdfPreviewPanel({
         </div>
 
         <div className="preview-actions">
+          {blobUrl && (
+            <div className="mini-toggle" role="tablist" aria-label="Chế độ xem PDF">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'pages'}
+                className={`mini-toggle-btn${viewMode === 'pages' ? ' is-active' : ''}`}
+                onClick={() => setViewMode('pages')}
+              >
+                <LayoutGrid size={13} />
+                Trang &amp; Sửa
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'viewer'}
+                className={`mini-toggle-btn${viewMode === 'viewer' ? ' is-active' : ''}`}
+                onClick={() => setViewMode('viewer')}
+              >
+                <Eye size={13} />
+                Xem PDF
+              </button>
+            </div>
+          )}
           {blobUrl && (
             <a
               href={blobUrl}
@@ -393,13 +494,161 @@ export function PdfPreviewPanel({
 
       {result.warnings.length > 0 && <WarningList warnings={result.warnings} />}
 
+      {hasEdits && baseBytes && !isMerging && (
+        <div className="pdf-edit-summary-bar">
+          <div className="pdf-edit-summary-text">
+            {deletedCount > 0 && (
+              <span>Đã xoá <strong>{deletedCount}</strong> trang.</span>
+            )}
+            <span>Các chỉnh sửa (xoá trang, crop, nội dung) được áp dụng trực tiếp khi tải PDF.</span>
+          </div>
+          <div className="pdf-edit-summary-actions">
+            {deletedCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onRestoreDeletedPages}
+              >
+                <RotateCcw size={13} />
+                Khôi phục trang đã xoá
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onResetAllEdits}
+            >
+              Đặt lại gốc
+            </button>
+          </div>
+        </div>
+      )}
+
       {isMerging ? (
-        <LoadingPreview message="Đang gộp các trang PDF..." />
+        <LoadingPreview message="Đang xử lý tệp PDF..." />
       ) : !blobUrl ? (
         <EmptyPreview
           icon={<FileType size={20} />}
-          message="Thêm ít nhất một tệp PDF hợp lệ để xem trước và tải xuống tệp đã gộp."
+          message="Thêm ít nhất một tệp PDF hợp lệ để xem trước, xoá trang, crop, chỉnh sửa nội dung và tải xuống."
         />
+      ) : viewMode === 'pages' ? (
+        <div className="pdf-pages-surface">
+          {isRenderingThumbs && thumbnails.length === 0 ? (
+            <LoadingPreview message="Đang hiển thị các trang PDF..." />
+          ) : thumbError ? (
+            <EmptyPreview icon={<AlertTriangle size={20} />} message={thumbError} />
+          ) : (
+            <div className="pdf-pages-grid">
+              {keptBasePageIndices.map((baseIdx, outIdx) => {
+                const thumb = thumbnails[outIdx];
+                const pageEdit = edits[baseIdx];
+                const isCropped = Boolean(pageEdit?.crop && !isFullCrop(pageEdit.crop));
+                const annCount = pageEdit?.annotations.length ?? 0;
+                const isRotated = Boolean(pageEdit?.rotation && pageEdit.rotation % 360 !== 0);
+                const canDelete = keptBasePageIndices.length > 1;
+
+                return (
+                  <article key={baseIdx} className="pdf-page-card">
+                    <div
+                      className="pdf-page-thumb-wrap"
+                      onClick={() =>
+                        baseBytes &&
+                        setEditingTarget({
+                          basePageIndex: baseIdx,
+                          displayPageNumber: outIdx + 1,
+                          mode: 'edit',
+                        })
+                      }
+                      title="Bấm để chỉnh sửa nội dung hoặc crop trang này"
+                    >
+                      {thumb ? (
+                        <img
+                          src={thumb.dataUrl}
+                          alt={`Trang ${outIdx + 1}`}
+                          className="pdf-page-thumb-img"
+                        />
+                      ) : (
+                        <div className="pdf-page-thumb-placeholder">
+                          <Loader2 size={18} className="spin" />
+                        </div>
+                      )}
+
+                      <span className="pdf-page-number-badge">Trang {outIdx + 1}</span>
+
+                      {(isCropped || annCount > 0 || isRotated) && (
+                        <div className="pdf-page-status-badges">
+                          {isCropped && <span className="pdf-mini-badge">Đã crop</span>}
+                          {annCount > 0 && (
+                            <span className="pdf-mini-badge">{annCount} sửa</span>
+                          )}
+                          {isRotated && (
+                            <span className="pdf-mini-badge">{pageEdit?.rotation}°</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pdf-page-card-actions">
+                      <button
+                        type="button"
+                        className="pdf-page-action-btn"
+                        disabled={!baseBytes}
+                        onClick={() =>
+                          setEditingTarget({
+                            basePageIndex: baseIdx,
+                            displayPageNumber: outIdx + 1,
+                            mode: 'crop',
+                          })
+                        }
+                        title="Cắt (Crop) trang này"
+                      >
+                        <Crop size={13} />
+                        <span>Crop</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pdf-page-action-btn"
+                        disabled={!baseBytes}
+                        onClick={() =>
+                          setEditingTarget({
+                            basePageIndex: baseIdx,
+                            displayPageNumber: outIdx + 1,
+                            mode: 'edit',
+                          })
+                        }
+                        title="Thêm chữ, che nội dung, tô sáng hoặc vẽ"
+                      >
+                        <Pencil size={13} />
+                        <span>Sửa</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pdf-page-action-btn"
+                        onClick={() => onRotatePage(baseIdx)}
+                        title="Xoay trang 90° theo chiều kim đồng hồ"
+                      >
+                        <RotateCw size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="pdf-page-action-btn is-danger"
+                        disabled={!canDelete}
+                        onClick={() => onDeletePage(baseIdx)}
+                        title={
+                          canDelete
+                            ? 'Xoá trang này khỏi PDF'
+                            : 'Không thể xoá trang cuối cùng'
+                        }
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
       ) : (
         <>
           <iframe
@@ -432,6 +681,21 @@ export function PdfPreviewPanel({
             </div>
           </div>
         </>
+      )}
+
+      {editingTarget && baseBytes && (
+        <PdfPageEditorModal
+          basePdfBytes={baseBytes}
+          basePageIndex={editingTarget.basePageIndex}
+          displayPageNumber={editingTarget.displayPageNumber}
+          initialMode={editingTarget.mode}
+          initialEdit={edits[editingTarget.basePageIndex]}
+          onSave={(patch) => {
+            onSavePageEdit(editingTarget.basePageIndex, patch);
+            setEditingTarget(null);
+          }}
+          onCancel={() => setEditingTarget(null)}
+        />
       )}
     </section>
   );
