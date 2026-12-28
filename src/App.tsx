@@ -18,6 +18,7 @@ import {
   WordPreviewPanel,
 } from './components/FormatPreviewPanel';
 import { ScanWorkspace } from './components/ScanWorkspace';
+import { PwaInstallButton, PwaStatusToast } from './components/PwaControls';
 import { FORMAT_DEFINITIONS } from './types/merger';
 import type {
   ExcelFileItem,
@@ -710,6 +711,7 @@ export default function App() {
                 {formatBytes(activeExportSummary.byteSize)}
               </span>
             )}
+            <PwaInstallButton />
             <button
               type="button"
               className="btn btn-primary"
@@ -914,6 +916,8 @@ export default function App() {
           </button>
         </div>
       )}
+
+      <PwaStatusToast />
     </div>
   );
 }
